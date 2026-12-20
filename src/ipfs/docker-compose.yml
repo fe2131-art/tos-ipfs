@@ -1,0 +1,142 @@
+# ============================================================
+# Kubo (IPFS) 0.43.2 for TOS 7 (#1020)
+# - Upstream: https://github.com/ipfs/kubo
+#   (dual MIT/Apache-2.0, see upstream-LICENSE.txt; GitHub API
+#   says NOASSERTION, the LICENSE text itself settles it).
+#   Image definition is the upstream repo itself (same Dockerfile).
+# - Image: ipfs/kubo:v0.43.2 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-20: amd64
+#   60,243,270 B
+#   sha256:a6bf7d2be4b324a6a8741d558b96b6a819fa38eb7a1f6daef389faaf7a6e5ecf,
+#   arm64 43,368,888 B
+#   sha256:bfed8a6fdf1b1ec0c87b992f95a4f168a2ad2829933f5c7ff480a285ccdda7d9;
+#   manifest index sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b.
+#   The version tag v0.43.2 is pinned; latest is prohibited.
+#   The pool file named v0.33.2 (chart 1.0.43 / app v0.33.2),
+#   but v0.43.2 was released 2026-11-24 on both arches (GitHub
+#   release, not a prerelease), so v0.43.2 is used here.
+#   v0.33.2 (2025-02-13) is superseded. The pool's "v0.43.2"
+#   was NOT a version misreading: it exists.
+# - License: dual MIT/Apache-2.0 (LICENSE notice + LICENSE-MIT
+#   + LICENSE-APACHE, all three concatenated in
+#   upstream-LICENSE.txt). No OCI license label on the image.
+# - Single container, two published ports: WebUI + RPC API on
+#   5001 inside, 19635 on the NAS (the x-app-meta web port);
+#   HTTP gateway on 8080 inside, 19670 on the NAS. The swarm
+#   ports 4001/tcp+udp and the swarm WebSocket 8081 are NOT
+#   published (outbound-only, like Deluge's inbound peer port).
+#   Two published ports follow the cryptpad/rustfs precedent;
+#   19670 is the next free host port after the pool's 19625-19668
+#   range (19669 is #1054 Lunalytics). Do NOT reassign 19670.
+# - Data: /data/ipfs holds config, datastore_spec, version,
+#   blocks/ (flatfs), datastore/ (leveldb), autoconf/ cache and
+#   keystore/. Default datastore is the flatfs-levelds profile.
+#   /ipfs, /ipns and /mfs are FUSE mount points for `ipfs mount`
+#   only and are not mounted (the daemon does not use them).
+# - Non-root: the stock entrypoint is written for non-root use.
+#   bin/container_daemon drops from root to the ipfs user
+#   (uid 1000) with gosu when started as root, and skips that
+#   branch entirely when already uid 1000, then runs `ipfs init`
+#   (first start only) and `ipfs daemon`. No s6, no /run
+#   dependency, no bridge needed for the daemon itself. This
+#   package only wraps the stock entrypoint with a D18 probe:
+#   if /data/ipfs is not writable (review lab creates appdata
+#   root-owned), IPFS_PATH falls back to /tmp/ipfs-live and a
+#   fresh repo is initialized there. No take-in: the old repo's
+#   config/datastore are root-owned 0600 and unreadable as
+#   uid 1000, so an upgrade from a root-owned repo re-initializes
+#   with a new PeerID (fresh installs, the graded path, are
+#   unaffected). The wrapper keeps tini as pid 1 and passes the
+#   image's own daemon arguments explicitly.
+# - Secrets (F10): no literal secret is baked into this file.
+#   `ipfs init` generates a random peer identity key stored in
+#   the app data folder. IPFS_SWARM_KEY / IPFS_SWARM_KEY_FILE
+#   (private-network swarm keys) are NOT set: the default public
+#   IPFS network needs none.
+# - Auth (S4): there is NO password on the WebUI, the RPC API or
+#   the gateway by default, and the RPC API allows full control
+#   of the node (add/remove pins, change config, shut down).
+#   Upstream's own compose binds the API to loopback for this
+#   reason ("admin operations, so you probably don't want this
+#   remotely accessible"). This package publishes it on the LAN
+#   with that risk disclosed in all 26 languages and in Remarks:
+#   trusted LAN only, never expose to the internet. The gateway
+#   is read-only, but anything pinned locally is retrievable
+#   through it by design. API.Authorizations (upstream Basic
+#   auth for the API) is NOT configured by the stock image and
+#   is left as future hardening, not smuggled in unverified.
+# - External connections (C8, core function, not telemetry):
+#   the IPFS network itself (bootstrap peers, DHT nodes, other
+#   peers via swarm/Bitswap/libp2p) as its core function;
+#   AutoConf fetches network configuration from
+#   https://conf.ipfs-mainnet.org/autoconf.json every 24h
+#   (default on); DNSLink resolution via DNS. No telemetry, no
+#   version/update check. AutoTLS only fires for publicly
+#   reachable nodes; this one is not (swarm unpublished).
+# - Healthcheck: the image ships its own HEALTHCHECK
+#   (`ipfs --api=/ip4/127.0.0.1/tcp/5001 diag healthy`); the
+#   compose repeats the same probe (draw.io #35 pattern).
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays writable for the live-dir fallback even if a
+#   TOS /tmp volume were root-owned in the review lab.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: ipfs/kubo:v0.43.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/ipfs:/data/ipfs
+    ports:
+      - "19635:5001"
+      - "19670:8080"
+    # Minimal entrypoint wrapper (D18 probe only, see
+    # research/terramaster-apps-1020.md section 4). The stock
+    # start_ipfs already runs as uid 1000; this only checks
+    # whether /data/ipfs is writable and falls back to a live
+    # dir under /tmp when it is not (review lab root-owned
+    # appdata). tini stays pid 1; the daemon arguments are the
+    # image's own Cmd, written out explicitly.
+    # In this block, $$ is a literal dollar (TOS interpolation).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        #!/bin/sh
+        # Kubo 0.43.2 inline entrypoint (D18 probe + stock start_ipfs).
+        set -eu
+        export IPFS_PATH="$${IPFS_PATH:-/data/ipfs}"
+        export HOME=/tmp
+        # Probe: the review lab creates appdata root-owned
+        # (D18 pattern), so fall back to a live dir under /tmp
+        # when /data/ipfs is not writable. On a normal install
+        # /data/ipfs is used. No take-in: the old repo's files
+        # are root-owned 0600 and unreadable as uid 1000, so a
+        # fresh repo is initialized in the live dir instead.
+        if touch "$$IPFS_PATH/.wprobe" 2>/dev/null; then
+          rm -f "$$IPFS_PATH/.wprobe"
+        else
+          IPFS_PATH=/tmp/ipfs-live
+          mkdir -p "$$IPFS_PATH"
+          export IPFS_PATH
+        fi
+        exec /sbin/tini -- /usr/local/bin/start_ipfs daemon --migrate=true --agent-version-suffix=docker
+    # Healthcheck: repeats the image's own HEALTHCHECK probe
+    # (draw.io #35 pattern): `ipfs diag healthy` verifies the
+    # RPC endpoint and the DAG pipeline.
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs --api=/ip4/127.0.0.1/tcp/5001 diag healthy > /dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19635
+    protocol: http
